@@ -21,7 +21,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import ROOT, WEEKDAYS_JP, load_json, today_jst  # noqa: E402
-from config import (CATEGORIES, CONTACT_URL, GA_MEASUREMENT_ID, OTHER_UNIV, SHUKATSU_EVENT,  # noqa: E402
+from icons import icon
+from config import (CATEGORIES, CATEGORY_ICONS, CONTACT_URL, GA_MEASUREMENT_ID, OTHER_UNIV, SHUKATSU_EVENT,  # noqa: E402
                     SHUKATSU_URL, SITE_BASE, SITE_NAME, UNIVERSITY_SLUGS)
 
 DATA = ROOT / "data"
@@ -125,7 +126,7 @@ class Site:
 </head>
 <body>
 <header class="site-header"><div class="header-inner">
-<a class="brand" href="{rel}"><span class="brand-tick"></span>{e(SITE_NAME)}</a>
+<a class="brand" href="{rel}">{icon('users')}{e(SITE_NAME)}</a>
 <nav class="global-nav">{nav}</nav>
 </div></header>
 <main>
@@ -176,7 +177,7 @@ def event_item(ev, rel, orgs_by_slug):
             d += f" から {date_jp(ev['date_end'])}"
     else:
         d = "日程は未公表"
-    parts = [f'<span class="date">{e(d)}</span>　<strong>{e(ev["name"])}</strong>',
+    parts = [f'<span class="date">{icon("calendar-days")} {e(d)}</span>　<strong>{e(ev["name"])}</strong>',
              f'<span class="chip">{e(ev["kind"])}</span>']
     meta = "・".join(ev["university"]) if ev["university"] else ""
     if ev.get("venue"):
@@ -185,9 +186,9 @@ def event_item(ev, rel, orgs_by_slug):
         parts.append(f'<p class="meta">{e(meta)}</p>')
     links = []
     if ev.get("official_url"):
-        links.append(f'<a href="{e(ev["official_url"])}" rel="noopener" target="_blank">公式サイト</a>')
+        links.append(f'<a href="{e(ev["official_url"])}" rel="noopener" target="_blank">公式サイト {icon("external-link")}</a>')
     if ev.get("source_url"):
-        links.append(f'<a href="{e(ev["source_url"])}" rel="noopener" target="_blank">情報の出所</a>')
+        links.append(f'<a href="{e(ev["source_url"])}" rel="noopener" target="_blank">情報の出所 {icon("external-link")}</a>')
     slug = ev.get("org_slug")
     if slug and slug in orgs_by_slug:
         links.append(f'<a href="{rel}orgs/{slug}/">{e(orgs_by_slug[slug]["display_name"])}の紹介</a>')
@@ -322,7 +323,7 @@ def build(out, events_path, today, warn):
         rel_html = ""
         if related:
             rel_html = '<h2>関連する団体</h2><div class="grid">' + "".join(org_card(x, art, rel) for x in related) + "</div>"
-        pts = "".join(f"<li>{e(p['text'])}</li>" for p in o["points"])
+        pts = "".join(f"<li>{icon('check')}<span>{e(p['text'])}</span></li>" for p in o["points"])
         body = f"""<h1>{e(o['display_name'])}</h1>
 <p class="meta"><a class="chip" href="{rel}orgs/category/{CAT_SLUG[o['category']]}/">{e(o['category'])}</a>{e(univ_label(o))}</p>
 <h2>活動の紹介</h2>
@@ -332,7 +333,7 @@ def build(out, events_path, today, warn):
 <ol class="points">{pts}</ol>
 <h2>取材記事</h2>
 <div class="panel"><p>取材日（記事の公開日）は{e(date_jp(a['date']))}です。インタビューの全文は、元の記事で読めます。</p>
-<p><a class="btn" href="{e(a['link'])}" rel="noopener" target="_blank">元の記事を読む</a></p>
+<p><a class="btn" href="{e(a['link'])}" rel="noopener" target="_blank">元の記事を読む {icon('external-link')}</a></p>
 <p class="note"><span class="at">{e(a['title'])}</span></p></div>
 {ev_html}{rel_html}
 <div style="margin-top:2.6rem">{contact_block()}</div>
@@ -398,7 +399,7 @@ def build(out, events_path, today, warn):
         sub = [o for o in orgs if o["category"] == c[0]]
         names = "、".join(o["display_name"] for o in sub[:2]) + ("など" if len(sub) > 2 else "")
         cat_cards += (f'<a class="cat-card" href="orgs/category/{c[1]}/">'
-                      f'<div class="cat-body"><strong>{e(c[0])}</strong><span>{len(sub)}団体</span><p>{e(names)}</p></div></a>')
+                      f'<div class="cat-body"><span class="icon-tile">{icon(CATEGORY_ICONS[c[1]])}</span><strong>{e(c[0])}</strong><span>{len(sub)}団体</span><p>{e(names)}</p></div></a>')
     if up:
         ev_top = ('<ul class="event-list">' + "".join(event_item(x, "", by_slug) for x in up[:4]) + "</ul>"
                   '<p><a class="btn sub" href="events/">イベントをすべて見る</a></p>')
@@ -411,7 +412,7 @@ def build(out, events_path, today, warn):
     body = f"""<section class="hero"><div>
 <h1>大学の学生団体を、取材記事から知る</h1>
 <p>学園祭の実行委員会、国際協力、応援団、ダンス、スポーツなど、{len(orgs)}の団体の活動と、仲間と取り組む理由を紹介しています。</p>
-<p><a class="btn" href="orgs/">団体の一覧を見る</a><a class="btn sub" href="articles/">取材記事を読む</a></p></div>
+<p><a class="btn" href="orgs/">団体の一覧を見る {icon('arrow-right')}</a><a class="btn sub" href="articles/">取材記事を読む</a></p></div>
 <div class="hero-list"><p>新しい取材から</p><ul>{hero_list}</ul></div></section>
 <h2>分野から探す</h2><div class="cat-grid">{cat_cards}</div>
 <h2>これからのイベント</h2>{ev_top}

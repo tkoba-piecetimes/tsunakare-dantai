@@ -28,12 +28,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Fetch articles (失敗時は既存データを維持)
-        run: python pipeline/fetch_articles.py
+      # 記事一覧の取得(fetch_articles.py)と本文の照合(verify_data.py)は、手元のPCで行う。
+      # メディア側のサーバーが GitHub からの接続を受け付けないため、ここでは行わない。
       - name: Generate site
         run: python pipeline/generate_site.py
-      - name: Verify data
-        run: python pipeline/verify_data.py site
       - name: Check site
         run: python pipeline/check_site.py
       - name: Commit updated data & site

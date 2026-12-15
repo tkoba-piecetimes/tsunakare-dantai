@@ -24,6 +24,13 @@ CATEGORIES = [
     ("体育会本部", "taiikukai", "体育会全体をまとめ、各部を支える組織"),
 ]
 
+# 分野のアイコン(Lucide。icons.py に無いものは追加する)
+CATEGORY_ICONS = {
+    "festival": "party-popper", "global-education": "globe", "business": "briefcase",
+    "media": "clapperboard", "performing": "music", "cheer": "megaphone", "travel": "compass",
+    "seminar": "book-open", "sports": "trophy", "taiikukai": "users",
+}
+
 # 大学のURL用slug(新しい大学が増えたら1行足す。無い場合は連番になる)
 UNIVERSITY_SLUGS = {
     "神戸大学": "kobe-u", "デジタルハリウッド大学": "dhu", "奈良女子大学": "nara-wu",
