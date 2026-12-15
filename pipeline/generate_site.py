@@ -1,486 +1,374 @@
 # -*- coding: utf-8 -*-
-"""data/ から静的サイト(site/)を生成する。
-
-  /                       トップ
-  /orgs/                  団体一覧(分野・大学で絞り込み)
-  /orgs/category/<slug>/  分野別 / /orgs/university/<slug>/ 大学別
-  /orgs/<slug>/           団体ページ
-  /articles/              取材記事の一覧(本文は載せず元記事へ送る)
-  /events/                イベント(これから／過去、月別、大学別)
-使い方: python pipeline/generate_site.py [--events data/events.json] [--out site] [--today YYYY-MM-DD]
-"""
+"""ガクチカのために学生団体を探す学生向けサイトを生成する(要件: 学生団体サイト 要件定義 v0.1)。
+応募の受け口は config.TEAM_URL の1か所。
+使い方: python pipeline/generate_site.py [--out site]"""
 import argparse
 import json
-import re
 import shutil
-import sys
-from collections import OrderedDict, defaultdict
+from collections import OrderedDict
 from datetime import date
-from html import escape
+from html import escape as e
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import ROOT, WEEKDAYS_JP, load_json, today_jst  # noqa: E402
+from config import (COMPANY, CONTACT_URL, GA_MEASUREMENT_ID, INSTAGRAM_ID, INSTAGRAM_URL, MENTOR_URL, OTHER_UNIV, SITE_BASE, SITE_NAME, TEAM_URL,
+                    UNIVERSITY_SLUGS)
+from experiences import EXPERIENCES, TYPICAL
 from icons import icon
-from config import (CATEGORIES, CATEGORY_ICONS, CONTACT_URL, GA_MEASUREMENT_ID, OTHER_UNIV, SHUKATSU_EVENT,  # noqa: E402
-                    SHUKATSU_URL, SITE_BASE, SITE_NAME, UNIVERSITY_SLUGS)
 
-DATA = ROOT / "data"
-STATIC = ROOT / "static"
-SITE = ROOT / "site"
-_sitemap: list[str] = []
-CAT_SLUG = {c[0]: c[1] for c in CATEGORIES}
-CAT_DESC = {c[0]: c[2] for c in CATEGORIES}
-KINDS = {"学園祭", "新歓", "公演", "交流", "その他"}
+ROOT = Path(__file__).resolve().parent.parent
+DATA, STATIC = ROOT / "data", ROOT / "static"
+SURVEY = "https://service.gakujo.ne.jp/wp-content/uploads/2025/12/251223-navienq.pdf"
+OSAKA = "https://www.osaka-u.ac.jp/en/news/topics/2016/05/0524_02"
+ART = "https://shukatsu.tunakare.jp/articles/"
+NAV = [("shindan/", "診断"), ("hikaku/", "手段を比べる"), ("orgs/", "団体の探し方"), ("erabikata/", "選び方"),
+       ("gakuchika/", "ガクチカにする"), ("team/", "学生チーム")]
 
+# 手段: (名前, アイコン, 向いている人, 得られるもの, 先に知っておくこと, 時間, お金, 次のページ, リンクの文)
+WAYS = OrderedDict([
+    ("org", ("学生団体に入る", "users", "仲間と一緒に、学外にも関わる活動をしたい人", "役割と仲間、人に話しやすいテーマ",
+             "途中から入ると、任される役割がはっきりしないことがある", "団体によって差が大きい", "会費や活動費がかかる団体もある", "orgs/", "団体の探し方を見る")),
+    ("intern", ("長期インターンに参加する", "briefcase", "仕事の現場を早く知りたい人、収入も必要な人", "実務の経験、社会人からの指摘、給与",
+                "選考があり、決まった日数の勤務を求められることが多い", "週に数日が目安", "給与が出る募集が多い", "", "")),
+    ("launch", ("自分で立ち上げる", "rocket", "決まった役割より、自分で決めて動きたい人", "課題を見つけて形にした経験を、初めから終わりまで話せる",
+                "人も実績もないところから始まり、うまくいかない時期がある", "自分で決められる", "活動によって違うので、始める前に確かめる", "team/", "ツナカレ学生チームを見る（運営会社の募集）")),
+    ("circle", ("今のサークルで役割を持つ", "heart-handshake", "新しい場所に入る余裕がない人", "すでにある関係の中で、変えた経験を話せる",
+                "楽しむことが目的の場では、変える理由を自分で作る必要がある", "今の活動の延長", "今の会費のまま", "gakuchika/", "活動の残し方を見る")),
+    ("baito", ("アルバイトで工夫する", "clipboard-list", "収入が必要で、時間を増やせない人", "給与と、数字で話しやすい改善の経験",
+               "同じ題材の学生が多いので、自分で変えた点が要る", "今の勤務のまま", "給与が出る", "gakuchika/", "活動の残し方を見る")),
+    ("contest", ("ビジネスコンテストに出る", "trophy", "短い期間に集中したい人", "締切のある中で、提案をまとめた経験",
+                 "終わったあとに続く活動になりにくい", "数日から数週間", "参加費の有無は大会ごとに違う", "gakuchika/", "活動の残し方を見る")),
+])
 
-def e(s):
-    return escape(str(s), quote=True)
+# 見出しの上に置く英語の小見出し
+EN = {"shindan/": "CHECK", "hikaku/": "COMPARE", "orgs/": "FIND", "erabikata/": "CHOOSE", "gakuchika/": "YOUR STORY", "keisai/": "FOR ORGANIZATIONS", "team/": "STUDENT TEAM"}
+FONTS = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+         '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700&family=Open+Sans:wght@300;700&display=swap">')
 
+WAY_HEADS = ["向いている人", "得られるもの", "先に知っておくこと", "時間", "お金"]
 
-def date_jp(iso, with_year=True):
-    d = date.fromisoformat(iso)
-    return (f"{d.year}年" if with_year else "") + f"{d.month}月{d.day}日（{WEEKDAYS_JP[d.weekday()]}）"
+QUIZ = [
+    ("今の学年は", [("1年生", "g1"), ("2年生", "g2"), ("3年生", "g3"), ("4年生・大学院生", "g4")]),
+    ("就活で話せることは、今どれに近いですか", [("まだ思いつかない", "none"), ("アルバイトやサークルはあるが、工夫した話がない", "weak"),
+                                ("役割や成果はあるが、うまくまとめられない", "have")]),
+    ("新しい活動に使える時間は", [("週に2時間くらいまで", "t1"), ("週に3時間から7時間", "t2"), ("週に8時間以上", "t3")]),
+    ("収入は必要ですか", [("必要。減らせない", "m1"), ("あればうれしい", "m2"), ("今は気にしない", "m3")]),
+    ("いちばん惹かれるのは", [("自分で決めて、ゼロから作る", "zero"), ("仲間がいる場所に入る", "join"), ("会社の現場で働く", "work"),
+                      ("短い期間に集中する", "short"), ("今いる場所を良くする", "now")]),
+]
 
-
-# ---------------------------------------------------------------- data
-
-def uni_slug(name, _used={}):
-    if name in UNIVERSITY_SLUGS:
-        return UNIVERSITY_SLUGS[name]
-    return _used.setdefault(name, f"u{len(_used) + 1:02d}")
-
-
-def org_univs(o):
-    """(表示名, slug)の一覧。大学名が無い団体は『インカレ・大学名の記載なし』。"""
-    if o["universities"]:
-        return [(u, uni_slug(u)) for u in o["universities"]]
-    return [OTHER_UNIV]
-
-
-def univ_label(o):
-    if o["universities"]:
-        s = "・".join(o["universities"])
-        return s + ("（インカレ）" if o["inter_college"] and len(o["universities"]) == 1 else
-                    "（複数大学）" if len(o["universities"]) > 1 else "")
-    return "複数大学のインカレ（記事に大学名の記載なし）" if o["inter_college"] else "大学名は記事に記載なし"
-
-
-def load_events(path, today, warn):
-    raw = load_json(path, []) or []
-    out = []
-    for ev in raw:
-        miss = [k for k in ("id", "name", "university", "kind", "date_status") if k not in ev]
-        if miss or ev["kind"] not in KINDS or ev["date_status"] not in ("公表", "未公表"):
-            warn(f"events: 形式が不正のため読み飛ばし: {ev.get('id')} {miss}")
-            continue
-        if ev["date_status"] == "公表" and not ev.get("date_start"):
-            warn(f"events: 公表なのに date_start が無い: {ev['id']}")
-            continue
-        ev = dict(ev)
-        end = ev.get("date_end") or ev.get("date_start")
-        ev["past"] = bool(ev["date_status"] == "公表" and end and end < today.isoformat())
-        out.append(ev)
-    return out
+QUESTIONS = [
+    ("入って最初の3か月に、何を任されますか", "役割が具体的に返ってくるかを見ます"),
+    ("途中から入った人は、今何をしていますか", "冬や春休みに入る人に大事な点です"),
+    ("自分で企画を出して、通った例はありますか", "自分から動ける余地が分かります"),
+    ("活動は週に何回で、忙しい時期はいつですか", "試験や就活と重なるかを確かめます"),
+    ("会費のほかに、かかるお金はありますか", "合宿、遠征、衣装などの費用です"),
+    ("活動の成果を、どんな数字で見ていますか", "ガクチカの材料になります"),
+    ("学外の人と関わるのは、どんな時ですか", "人と動く経験の量が分かります"),
+    ("代表や責任者は、どこの誰ですか", "大学名と連絡先まで確かめます"),
+    ("やめたい時は、どうすればよいですか", "答えをにごす団体は、慎重に考えます"),
+    ("続けている人は、何が楽しいと話していますか", "続けられるかの手がかりになります"),
+]
 
 
-# ---------------------------------------------------------------- html
+def load(name):
+    return json.loads((DATA / name).read_text(encoding="utf-8"))
+
+
+def date_jp(s):
+    y, m, d = map(int, s.split("-"))
+    return f"{y}年{m}月{d}日"
+
+
+def ext(url, label, cls=""):
+    c = f' class="{cls}"' if cls else ""
+    return f'<a{c} href="{e(url)}" target="_blank" rel="noopener">{e(label)} {icon("external-link")}</a>'
+
+
+def team_link(place, label, cls="btn"):
+    """募集ページへのリンク。place は押した場所の目印(utm_content と計測の両方に使う)。"""
+    u = f"{TEAM_URL}?utm_source=dantai&utm_medium=cta&utm_campaign=student_team&utm_content={place}"
+    return f'<a class="{cls}" href="{e(u)}" target="_blank" rel="noopener" data-place="{place}">{e(label)} {icon("external-link")}</a>'
+
+
+def team_box(rel, place, heading="自分の大学で、1人目になる道もあります"):
+    return f"""<section class="team-box"><div><p class="own">運営会社の募集</p><h2>{e(heading)}</h2>
+<p>ツナカレ学生チームは、企業で働く人と学生がごはんを食べながら話す会を、自分の大学で企画して開くチームです。大学1・2年生なら、どの大学からでも応募できます。</p></div>
+<div class="team-act"><a class="btn" href="{rel}team/">どんなチームかを見る {icon('arrow-right')}</a>{team_link(place, '募集ページへ', 'btn sub')}</div></section>"""
+
+
+def checks(items, ic="check"):
+    return '<ul class="checks">' + "".join(f"<li>{icon(ic)}<span>{t}</span></li>" for t in items) + "</ul>"
+
 
 class Site:
     def __init__(self, out):
-        self.out = Path(out)
+        self.out, self.paths = Path(out), []
 
-    def page(self, path, title, body, *, desc="", crumbs=None, head_extra="", og_type="website"):
-        depth = len([p for p in path.split("/") if p])
-        rel = "../" * depth
-        _sitemap.append(path)
+    def page(self, path, title, body, desc, crumbs=None, head="", bar=""):
+        rel = "../" * len([p for p in path.split("/") if p])
+        self.paths.append(path)
         url = SITE_BASE + path
-        desc = desc or f"{SITE_NAME}。大学の学生団体を、取材記事をもとに紹介しています。"
         ga = ""
         if GA_MEASUREMENT_ID:
             ga = (f'<script async src="https://www.googletagmanager.com/gtag/js?id={GA_MEASUREMENT_ID}"></script>'
                   "<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}"
                   f"gtag('js',new Date());gtag('config','{GA_MEASUREMENT_ID}');</script>")
-        og = '<meta name="twitter:card" content="summary">\n'
-        nav_items = [("", "トップ"), ("orgs/", "団体一覧"), ("articles/", "取材記事"), ("events/", "イベント")]
-        nav = "".join(f'<a href="{rel}{h}">{e(l)}</a>' for h, l in nav_items)
-        crumb_html = ""
-        if crumbs:
-            crumb_html = '<nav class="breadcrumb">' + " › ".join(
-                f'<a href="{rel}{h}">{e(l)}</a>' for h, l in crumbs) + "</nav>"
+        nav = "".join(f'<a href="{rel}{h}"{" class=on" if path.startswith(h) else ""}>{t}</a>' for h, t in NAV)
+        cr = ""
+        if crumbs is not None:
+            cr = (f'<nav class="breadcrumb" aria-label="現在の場所"><a href="{rel or "./"}">トップ</a>'
+                  + "".join(f' <span>/</span> <a href="{rel}{h}">{e(t)}</a>' for h, t in crumbs) + "</nav>")
+        if path:
+            body = f'<p class="en">{next(v for k, v in EN.items() if path.startswith(k))}</p>' + body
+        sticky = f'<div class="sticky"><p>大学1・2年生へ。運営会社の募集</p>{team_link(bar, "学生チームを見る")}</div>' if bar else ""
         html = f"""<!DOCTYPE html>
-<html lang="ja">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{e(title)}</title>
-<meta name="description" content="{e(desc)}">
-<meta property="og:title" content="{e(title)}">
-<meta property="og:description" content="{e(desc)}">
-<meta property="og:type" content="{og_type}">
-<meta property="og:url" content="{e(url)}">
-<meta property="og:site_name" content="{e(SITE_NAME)}">
-{og}<link rel="canonical" href="{e(url)}">
-{head_extra}{ga}
-<link rel="stylesheet" href="{rel}style.css">
-</head>
-<body>
-<header class="site-header"><div class="header-inner">
-<a class="brand" href="{rel}">{icon('users')}{e(SITE_NAME)}</a>
-<nav class="global-nav">{nav}</nav>
-</div></header>
-<main>
-{crumb_html}
-{body}
-</main>
-<footer class="site-footer"><div class="footer-inner">
-<p class="footer-brand">{e(SITE_NAME)}</p>
-<nav class="footer-nav">{nav}<a href="{e(CONTACT_URL)}" rel="noopener" target="_blank">情報の修正・掲載の依頼</a></nav>
-<p>団体の紹介は、ツナカレの取材記事をもとにまとめています。記事の全文は、各団体ページから元の記事でご覧ください。</p>
-</div></footer>
-</body>
-</html>"""
-        f = self.out / path / "index.html" if path else self.out / "index.html"
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{e(title)} | {SITE_NAME}</title><meta name="description" content="{e(desc)}">
+<meta property="og:title" content="{e(title)}"><meta property="og:description" content="{e(desc)}"><meta property="og:type" content="website">
+<meta property="og:url" content="{url}"><meta property="og:site_name" content="{SITE_NAME}"><meta name="twitter:card" content="summary">
+<link rel="canonical" href="{url}">{head}{ga}{FONTS}<link rel="stylesheet" href="{rel}style.css"></head>
+<body{' class="has-sticky"' if bar else ''}>
+<header class="site-header"><div class="header-inner"><a class="brand" href="{rel or './'}">{SITE_NAME}</a><nav class="global-nav" aria-label="メニュー">{nav}</nav></div></header>
+<main>{cr}{body}</main>{sticky}
+<footer class="site-footer"><div class="footer-inner"><p class="footer-brand">{SITE_NAME}</p><nav class="footer-nav" aria-label="下部メニュー">{nav}</nav>
+<p>このサイトは{COMPANY}が運営しています。学生団体は、了承をいただいてから掲載します。学生チームと就活メンターは、運営会社の募集です。</p>
+<p><a href="{rel}keisai/">学生団体の掲載について</a></p><p>お問い合わせ {ext(INSTAGRAM_URL, "Instagram @" + INSTAGRAM_ID)}</p></div></footer>
+<script src="{rel}app.js" defer></script></body></html>"""
+        f = self.out / path / "index.html"
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(html, encoding="utf-8")
+        f.write_text(html, encoding="utf-8", newline="\n")
 
 
-def contact_block(heading="情報の修正・掲載の依頼"):
-    return ('<section class="panel"><h2 style="margin-top:0">' + e(heading) + '</h2>'
-            "<p>掲載内容の修正や、団体の掲載のご依頼は、こちらのフォームから受け付けています。</p>"
-            f'<p><a class="btn" href="{e(CONTACT_URL)}" rel="noopener" target="_blank">修正・掲載を依頼する</a></p></section>')
+def univs(o):
+    return o["universities"] or [OTHER_UNIV[0]]
 
 
-def shukatsu_band():
-    return ('<section class="cta-band" data-cta="%s" data-position="shukatsu_band">'
-            '<p class="cta-band-head"><span class="pr-badge">PR</span>部活やサークルと就活の両立、一人で悩んでいませんか？</p>'
-            '<p class="note">ツナカレ就活では、学生団体で活動する人の就活相談を無料で受け付けています。</p>'
-            '<p><a class="btn" href="%s" target="_blank" rel="noopener sponsored" '
-            "onclick=\"window.gtag&&gtag('event','%s')\">就活相談に登録する</a></p></section>"
-            % (SHUKATSU_EVENT, e(SHUKATSU_URL), SHUKATSU_EVENT))
+def univ_text(o):
+    if o["universities"]:
+        return "・".join(o["universities"])
+    return "複数大学のインカレ" if o["inter_college"] else "大学名は記事に記載なし"
 
 
-def org_card(o, art, rel):
-    ul = "・".join(o["universities"]) if o["universities"] else ("インカレ" if o["inter_college"] else "")
-    cs = CAT_SLUG[o["category"]]
-    return (f'<article class="card" data-cat="{cs}" data-univ="{" ".join(s for _, s in org_univs(o))}">'
-            f'<div class="body">'
-            f'<span class="chip">{e(o["category"])}</span>'
-            f'<h3><a href="{rel}orgs/{o["slug"]}/">{e(o["display_name"])}</a></h3>'
-            f'<p class="meta">{e(ul)}</p><p class="card-text">{e(o["points"][0]["text"])}</p></div></article>')
+def exp_chips(o, rel=None):
+    r = ""
+    for k in o["exp"]:
+        name, ic = EXPERIENCES[k][:2]
+        r += (f'<a class="chip" href="{rel}orgs/keiken/{k}/">{icon(ic)}{name}</a>' if rel is not None
+              else f'<span class="chip">{icon(ic)}{name}</span>')
+    return f'<div class="exp{" large" if rel is not None else ""}">{r}</div>'
 
 
-def event_item(ev, rel, orgs_by_slug):
-    if ev["date_status"] == "公表" and ev.get("date_start"):
-        d = date_jp(ev["date_start"])
-        if ev.get("date_end") and ev["date_end"] != ev["date_start"]:
-            d += f" から {date_jp(ev['date_end'])}"
+def card(o, rel):
+    us = " ".join(UNIVERSITY_SLUGS.get(u, OTHER_UNIV[1]) for u in univs(o))
+    return (f'<article class="card" data-exp="{" ".join(o["exp"])}" data-univ="{us}">{exp_chips(o)}'
+            f'<h3><a href="{rel}orgs/{o["slug"]}/">{e(o["display_name"])}</a></h3><p class="meta">{e(univ_text(o))}</p>'
+            f'<p>{e(o["points"][0]["text"])}</p></article>')
+
+
+# 掲載の見本ページに出す、架空の団体
+SAMPLE = {"slug": "mihon", "display_name": "見本大学 まち歩き企画団体（架空）", "universities": ["見本大学"], "inter_college": False, "category": "地域・まちづくり",
+          "summary": "大学のある町を歩き、商店街の方に話を聞いて、町を紹介する地図と散策イベントをつくる団体です。取材時点で約20名が所属し、企画、取材、デザインの3つの係に分かれて活動しています。",
+          "points": [{"text": "1年生も企画の係に入り、イベントの内容を自分で考えて提案できる。"}, {"text": "商店街の方に直接会って話を聞くので、学外の人とのやりとりに慣れていける。"}, {"text": "完成した地図が町で配られ、つくったものが人に届くところまで見られる。"}],
+          "exp": ["plan", "outside", "make"], "entry_note": "散策イベントの前の1か月は、週に2回集まります。", "art": {"link": "", "date": ""}}
+
+
+def org_page(S, o, path, rel, near, mode=""):
+    """団体の紹介ページ。mode: sample=架空の見本ページ、preview=団体に送る見本の画像用(公開しない)"""
+    a = o["art"]
+    asks = [EXPERIENCES[k][3] for k in o["exp"][:2]] + ["活動は週に何回で、忙しい時期はいつですか", "会費のほかに、かかるお金はありますか"]
+    note = o.get("entry_note")
+    head, top = "", ""
+    if mode:
+        msg = "この団体は架空です。掲載すると、このような形で載ります。" if mode == "sample" else "ご確認用の見本です。まだ公開していません。"
+        head = '<meta name="robots" content="noindex">'
+        top = (f'<div class="panel mihon"><h2>掲載の見本</h2><p>{msg}</p></div><h2>一覧での見え方</h2><div class="grid one">{card(o, rel).replace(f"{rel}orgs/{o['slug']}/", "#page")}</div>'
+               '<h2 id="page">団体のページ</h2>')
     else:
-        d = "日程は未公表"
-    parts = [f'<span class="date">{icon("calendar-days")} {e(d)}</span>　<strong>{e(ev["name"])}</strong>',
-             f'<span class="chip">{e(ev["kind"])}</span>']
-    meta = "・".join(ev["university"]) if ev["university"] else ""
-    if ev.get("venue"):
-        meta += ("　会場: " if meta else "会場: ") + ev["venue"]
-    if meta:
-        parts.append(f'<p class="meta">{e(meta)}</p>')
-    links = []
-    if ev.get("official_url"):
-        links.append(f'<a href="{e(ev["official_url"])}" rel="noopener" target="_blank">公式サイト {icon("external-link")}</a>')
-    if ev.get("source_url"):
-        links.append(f'<a href="{e(ev["source_url"])}" rel="noopener" target="_blank">情報の出所 {icon("external-link")}</a>')
-    slug = ev.get("org_slug")
-    if slug and slug in orgs_by_slug:
-        links.append(f'<a href="{rel}orgs/{slug}/">{e(orgs_by_slug[slug]["display_name"])}の紹介</a>')
-    if links:
-        parts.append('<p class="meta">' + "　".join(links) + "</p>")
-    if ev.get("note"):
-        parts.append(f'<p class="meta">{e(ev["note"])}</p>')
-    if ev.get("checked_at"):
-        parts.append(f'<p class="note">{e(ev["checked_at"])}時点の情報</p>')
-    return "<li>" + "".join(parts) + "</li>"
+        ld = json.dumps({"@context": "https://schema.org", "@type": "Organization", "name": o["display_name"], "description": o["summary"]}, ensure_ascii=False)
+        head = f'<script type="application/ld+json">{ld}</script>'
+    date = f'（{date_jp(a["date"])}公開の記事）' if a["date"] else ""
+    article = ext(a["link"], "取材記事の全文を読む", "btn sub") if a["link"] else '<span class="btn sub">取材記事の全文を読む</span>'
+    S.page(path, "団体ページの見本" if mode == "sample" else f"{o['display_name']}で積める経験", f"""{top}<h1>{e(o['display_name'])}</h1><p class="meta">{e(univ_text(o))} / {e(o['category'])}</p>
+<h2>この団体で積める経験</h2>{exp_chips(o, None if mode else rel)}<p class="note">記事に書かれた活動をもとに、編集部が分類しました。</p>
+<h2>どんな活動か</h2><p>{e(o['summary'])}</p><p class="note">人数や実績は取材時点の内容です{date}。</p>
+{f'<h2>入る前に知っておくこと</h2><p>{note}</p>' if note else ''}
+<h2 id="yosa">この団体のよさ</h2>{checks([e(p['text']) for p in o['points']])}<p>{article}</p>
+<div class="panel ask"><h2>{icon('message-circle')} 見学に行くなら、聞きたいこと</h2><ul>{"".join(f'<li>「{q}」</li>' for q in asks)}</ul><p><a href="{rel}erabikata/">見学で聞く10のことをすべて見る</a></p></div>
+{f'<h2>似た経験が積める団体</h2><div class="grid">{"".join(card(x, rel) for x in near)}</div>' if near else ''}{team_box(rel, 'org')}""",
+           "学生団体の紹介ページの見本です。載せる内容と見え方を確かめられます。" if mode == "sample" else o["summary"][:110],
+           [("keisai/", "掲載について"), ("keisai/mihon/", "見本")] if mode == "sample" else [("orgs/", "団体の探し方")], head, bar="" if mode else "org_bar")
 
 
-def jsonld_event(ev):
-    if ev["date_status"] != "公表" or not ev.get("date_start"):
-        return ""
-    d = {"@context": "https://schema.org", "@type": "Event", "name": ev["name"],
-         "startDate": ev["date_start"], "eventStatus": "https://schema.org/EventScheduled",
-         "eventAttendanceMode": "https://schema.org/OfflineEventAttendanceMode"}
-    if ev.get("date_end"):
-        d["endDate"] = ev["date_end"]
-    if ev.get("venue"):
-        d["location"] = {"@type": "Place", "name": ev["venue"]}
-    if ev.get("official_url"):
-        d["url"] = ev["official_url"]
-    return '<script type="application/ld+json">' + json.dumps(d, ensure_ascii=False) + "</script>"
-
-
-def group_by_month(evs):
-    g = OrderedDict()
-    for ev in evs:
-        k = ev["date_start"][:7] if ev.get("date_start") and ev["date_status"] == "公表" else "未公表"
-        g.setdefault(k, []).append(ev)
-    return g
-
-
-def month_label(k):
-    return "日程が未公表のもの" if k == "未公表" else f"{int(k[:4])}年{int(k[5:])}月"
-
-
-def events_sections(evs, rel, orgs_by_slug, prefix):
-    """月ごとの見出し＋一覧のHTMLと、月ナビ。"""
-    if not evs:
-        return "", ""
-    g = group_by_month(evs)
-    nav = '<div class="chips subnav">' + "".join(
-        f'<a href="#{prefix}-{k}">{e(month_label(k))}</a>' for k in g) + "</div>"
-    html = ""
-    for k, items in g.items():
-        html += (f'<h3 id="{prefix}-{k}">{e(month_label(k))}</h3><ul class="event-list">'
-                 + "".join(event_item(x, rel, orgs_by_slug) for x in items) + "</ul>")
-    return nav, html
-
-
-# ---------------------------------------------------------------- build
-
-def build(out, events_path, today, warn):
+def build(out):
     S = Site(out)
-    orgs = load_json(DATA / "orgs.json")
-    arts_all = load_json(DATA / "articles.json", [])
-    art = {a["slug"]: a for a in arts_all}
+    # data/orgs.json には、掲載の了承をもらった団体が入る(publish_orgs.py が書き出す)
+    orgs = load("orgs.json")
     for o in orgs:
-        if o["source_article"] not in art:
-            raise SystemExit(f"記事が見つかりません: {o['source_article']}")
-    reg = {o["source_article"] for o in orgs}
-    reviewed = set(load_json(DATA / "reviewed_slugs.json", []))
-    for a in arts_all:
-        if a["slug"] not in reg and a["slug"] not in reviewed:
-            warn(f"団体一覧に無い新しい記事(手作業で追加を検討): {a['date']} {a['slug']} {a['title']}")
-    events = load_events(events_path, today, warn)
-    by_slug = {o["slug"]: o for o in orgs}
-    cats = [c for c in CATEGORIES if any(o["category"] == c[0] for o in orgs)]
-    for o in orgs:
-        o["_cat"] = CAT_SLUG[o["category"]]
-    new_articles = sorted(orgs, key=lambda o: art[o["source_article"]]["date"], reverse=True)
+        o["art"] = o["article"]
+    # 企画や立ち上げに関われる団体を先に。大会や公演が中心の団体はその後
+    orgs.sort(key=lambda o: o["art"]["date"], reverse=True)
+    orgs.sort(key=lambda o: 0 if "zero" in o["exp"] else 1 if "plan" in o["exp"] else 2)
+    n = len(orgs)
+    by = {k: [o for o in orgs if k in o["exp"]] for k in EXPERIENCES}
 
-    # 大学
-    univ = OrderedDict()
-    for o in orgs:
-        for n, s in org_univs(o):
-            univ.setdefault(s, {"name": n, "orgs": []})["orgs"].append(o)
-    univ_sorted = sorted(univ.items(), key=lambda kv: (kv[0] == OTHER_UNIV[1], -len(kv[1]["orgs"]), kv[1]["name"]))
-
-    up = sorted([x for x in events if not x["past"]], key=lambda x: (x.get("date_start") or "9999", x["name"]))
-    past = sorted([x for x in events if x["past"]], key=lambda x: (x.get("date_start") or ""), reverse=True)
-
-    # ---- 団体一覧
-    def listing(path, title, heading, orgs_sub, lead, crumbs, filters=True, desc=""):
-        rel = "../" * len([p for p in path.split("/") if p])
-        fl = ""
-        if filters:
-            fl = ('<div class="filters" id="filters"><p>分野から絞り込む</p><div class="chips" id="cat-chips">'
-                  f'<a href="{rel}orgs/" data-cat="" class="{"on" if path == "orgs/" else ""}">すべて</a>'
-                  + "".join(f'<a href="{rel}orgs/category/{c[1]}/" data-cat="{c[1]}" class="{"on" if path.endswith("category/" + c[1] + "/") else ""}">{e(c[0])}</a>' for c in cats)
-                  + '</div><p style="margin-top:.8rem">大学から絞り込む</p><div class="chips">'
-                  + "".join(f'<a href="{rel}orgs/university/{s}/" data-univ="{s}">{e(v["name"])}（{len(v["orgs"])}）</a>' for s, v in univ_sorted)
-                  + '</div><p class="note" id="count"></p></div>')
-        cards = '<div class="grid" id="org-grid">' + "".join(org_card(o, art, rel) for o in orgs_sub) + "</div>"
-        script = ""
-        if path == "orgs/":
-            script = FILTER_JS
-        S.page(path, title, f"<h1>{e(heading)}</h1><p class=\"lead\">{e(lead)}</p>{fl}{cards}{script}",
-               desc=desc or lead, crumbs=crumbs)
-
-    top_c = [("", "トップ")]
-    listing("orgs/", f"団体一覧 | {SITE_NAME}", "学生団体の一覧", orgs,
-            f"取材記事で紹介した{len(orgs)}の団体を、分野や大学から探せます。", top_c)
-    for c in cats:
-        sub = [o for o in orgs if o["category"] == c[0]]
-        listing(f"orgs/category/{c[1]}/", f"{c[0]}の学生団体 | {SITE_NAME}", f"{c[0]}の学生団体", sub,
-                f"{c[2]}。{len(sub)}団体を紹介しています。", top_c + [("orgs/", "団体一覧")])
-    for s, v in univ_sorted:
-        sub = v["orgs"]
-        heading = f"{v['name']}の学生団体" if s != OTHER_UNIV[1] else "インカレ・大学名の記載がない団体"
-        lead = (f"{v['name']}の学生が活動する{len(sub)}団体です。" if s != OTHER_UNIV[1] else
-                f"複数の大学の学生が集まる団体や、記事に大学名の記載がない{len(sub)}団体です。")
-        listing(f"orgs/university/{s}/", f"{heading} | {SITE_NAME}", heading, sub, lead,
-                top_c + [("orgs/", "団体一覧")], desc=lead)
-
-    # ---- 団体ページ
-    for o in orgs:
-        a = art[o["source_article"]]
-        rel = "../../"
-        rel_orgs = [x for x in orgs if x is not o]
-        def score(x):
-            return ((x["category"] == o["category"]) * 2 + bool(set(x["universities"]) & set(o["universities"])) * 3, x["slug"])
-        related = sorted(rel_orgs, key=score, reverse=True)
-        related = [x for x in related if score(x)[0] > 0][:4]
-        evs = [x for x in events if x.get("org_slug") == o["slug"]]
-        ev_html = ""
-        if evs:
-            ev_html = "<h2>この団体のイベント</h2><ul class=\"event-list\">" + "".join(event_item(x, rel, by_slug) for x in sorted(evs, key=lambda x: x.get("date_start") or "9999")) + "</ul>"
-        rel_html = ""
-        if related:
-            rel_html = '<h2>関連する団体</h2><div class="grid">' + "".join(org_card(x, art, rel) for x in related) + "</div>"
-        pts = "".join(f"<li>{icon('check')}<span>{e(p['text'])}</span></li>" for p in o["points"])
-        body = f"""<h1>{e(o['display_name'])}</h1>
-<p class="meta"><a class="chip" href="{rel}orgs/category/{CAT_SLUG[o['category']]}/">{e(o['category'])}</a>{e(univ_label(o))}</p>
-<h2>活動の紹介</h2>
-<p>{e(o['summary'])}</p>
-<p class="note">人数や実績などは、取材時点（{e(date_jp(a['date']))}公開の記事）の内容です。</p>
-<h2>この団体のよさ</h2>
-<ol class="points">{pts}</ol>
-<h2>取材記事</h2>
-<div class="panel"><p>取材日（記事の公開日）は{e(date_jp(a['date']))}です。インタビューの全文は、元の記事で読めます。</p>
-<p><a class="btn" href="{e(a['link'])}" rel="noopener" target="_blank">元の記事を読む {icon('external-link')}</a></p>
-<p class="note"><span class="at">{e(a['title'])}</span></p></div>
-{ev_html}{rel_html}
-<div style="margin-top:2.6rem">{contact_block()}</div>
-{shukatsu_band()}"""
-        ld = {"@context": "https://schema.org", "@type": "Organization", "name": o["display_name"],
-              "description": o["summary"], "url": SITE_BASE + f"orgs/{o['slug']}/",
-              "sameAs": [a["link"]]}
-        if o["universities"]:
-            ld["parentOrganization"] = [{"@type": "CollegeOrUniversity", "name": u} for u in o["universities"]]
-        S.page(f"orgs/{o['slug']}/", f"{o['display_name']}（{'・'.join(o['universities']) or o['category']}） | {SITE_NAME}", body,
-               desc=o["summary"][:110], crumbs=[("", "トップ"), ("orgs/", "団体一覧"), (f"orgs/category/{CAT_SLUG[o['category']]}/", o["category"])],
-               og_type="article",
-               head_extra='<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False) + "</script>\n")
-
-    # ---- 記事一覧
-    rows = ""
-    for o in new_articles:
-        a = art[o["source_article"]]
-        rows += (f'<div class="article-row"><div class="body">'
-                 f'<p class="meta">{e(date_jp(a["date"]))}公開　<a href="../orgs/{o["slug"]}/">{e(o["display_name"])}</a></p>'
-                 f'<h3><a href="{e(a["link"])}" rel="noopener" target="_blank"><span class="at">{e(a["title"])}</span></a></h3>'
-                 f'<p class="note">元の記事（ツナカレ取材記事）へ移動します。</p></div></div>')
-    S.page("articles/", f"取材記事の一覧 | {SITE_NAME}",
-           f'<h1>取材記事の一覧</h1><p class="lead">学生団体への取材記事です。全文は元の記事で読めます。公開日の新しい順に並べています。</p>{rows}',
-           desc="学生団体への取材記事の一覧。", crumbs=[("", "トップ")])
-
-    # ---- イベント
-    def ev_page(path, title, heading, ups, pasts, crumbs, lead):
-        rel = "../" * len([p for p in path.split("/") if p])
-        if not ups and not pasts:
-            inner = "<p>現在、掲載できる日程の情報がありません。学園祭などの日程は、公式の発表を確認できたものから順に掲載します。</p>"
-        else:
-            n1, h1 = events_sections(ups, rel, by_slug, "up")
-            n2, h2 = events_sections(pasts, rel, by_slug, "past")
-            inner = ("<h2>これからの予定</h2>" + (n1 + h1 if ups else "<p>今後の予定として掲載できる日程は、今のところありません。</p>")
-                     + "<h2>これまでの日程</h2>" + (n2 + h2 if pasts else "<p>これまでの日程の掲載はまだありません。</p>"))
-        un = defaultdict(int)
-        for x in events:
-            for u in x["university"]:
-                un[u] += 1
-        uni_nav = ""
-        if un and path == "events/":
-            uni_nav = ('<h2>大学から探す</h2><div class="chips">' + "".join(
-                f'<a href="{rel}events/university/{uni_slug(u)}/">{e(u)}（{n}）</a>' for u, n in sorted(un.items())) + "</div>")
-        S.page(path, title, f'<h1>{e(heading)}</h1><p class="lead">{e(lead)}</p>{uni_nav}{inner}',
-               desc=lead, crumbs=crumbs,
-               head_extra="".join(jsonld_event(x) + "\n" for x in ups + pasts if jsonld_event(x)))
-
-    ev_page("events/", f"学園祭などのイベント日程 | {SITE_NAME}", "学園祭などのイベント日程", up, past,
-            [("", "トップ")], "大学の学園祭や新歓、公演などの日程です。公式の発表で日付を確かめたものを掲載しています。")
-    un_all = sorted({u for x in events for u in x["university"]})
-    for u in un_all:
-        ev_page(f"events/university/{uni_slug(u)}/", f"{u}のイベント日程 | {SITE_NAME}", f"{u}のイベント日程",
-                [x for x in up if u in x["university"]], [x for x in past if u in x["university"]],
-                [("", "トップ"), ("events/", "イベント")], f"{u}の学園祭などの日程です。")
+    def exp_grid(rel):
+        return '<div class="exp-grid">' + "".join(
+            f'<a href="{rel}orgs/{f"keiken/{k}/" if by[k] else "#keiken"}"><span class="icon-tile">{icon(v[1])}</span><span><strong>{v[0]}</strong>'
+            f'<small>{v[2]}</small>' + (f'<em>{len(by[k])}団体</em>' if by[k] else "") + '</span></a>' for k, v in EXPERIENCES.items()) + "</div>"
 
     # ---- トップ
-    hero_list = "".join(
-        f'<li><a href="orgs/{o["slug"]}/"><span class="meta">{e(o["display_name"])}</span>'
-        f'<strong>{e(re.split("――|——|──", art[o["source_article"]]["title"])[0])}</strong></a></li>' for o in new_articles[:3])
-    cat_cards = ""
-    for c in cats:
-        sub = [o for o in orgs if o["category"] == c[0]]
-        names = "、".join(o["display_name"] for o in sub[:2]) + ("など" if len(sub) > 2 else "")
-        cat_cards += (f'<a class="cat-card" href="orgs/category/{c[1]}/">'
-                      f'<div class="cat-body"><span class="icon-tile">{icon(CATEGORY_ICONS[c[1]])}</span><strong>{e(c[0])}</strong><span>{len(sub)}団体</span><p>{e(names)}</p></div></a>')
-    if up:
-        ev_top = ('<ul class="event-list">' + "".join(event_item(x, "", by_slug) for x in up[:4]) + "</ul>"
-                  '<p><a class="btn sub" href="events/">イベントをすべて見る</a></p>')
-    else:
-        ev_top = ('<p>現在、掲載できる日程の情報がありません。学園祭などの日程は、公式の発表を確認できたものから順に掲載します。</p>'
-                  '<p><a class="btn sub" href="events/">イベントのページへ</a></p>')
-    new_cards = '<div class="grid">' + "".join(org_card(o, art, "") for o in new_articles[3:9]) + "</div>"
-    uni_list = '<ul class="uni-list">' + "".join(
-        f'<li><a href="orgs/university/{s}/">{e(v["name"])}</a>（{len(v["orgs"])}）</li>' for s, v in univ_sorted) + "</ul>"
-    body = f"""<section class="hero"><div>
-<h1>大学の学生団体を、取材記事から知る</h1>
-<p>学園祭の実行委員会、国際協力、応援団、ダンス、スポーツなど、{len(orgs)}の団体の活動と、仲間と取り組む理由を紹介しています。</p>
-<p><a class="btn" href="orgs/">団体の一覧を見る {icon('arrow-right')}</a><a class="btn sub" href="articles/">取材記事を読む</a></p></div>
-<div class="hero-list"><p>新しい取材から</p><ul>{hero_list}</ul></div></section>
-<h2>分野から探す</h2><div class="cat-grid">{cat_cards}</div>
-<h2>これからのイベント</h2>{ev_top}
-<h2>取材した団体</h2>{new_cards}
-<p><a class="btn sub" href="articles/">取材記事の一覧へ</a></p>
-<h2>大学から探す</h2>{uni_list}
-<h2>掲載の依頼</h2>{contact_block("団体の掲載・情報の修正を依頼する")}"""
-    S.page("", f"{SITE_NAME} | 大学の学生団体を取材記事から知る", body,
-           desc=f"大学の学生団体{len(orgs)}団体を、取材記事をもとに紹介。分野や大学から探せます。")
-    return orgs, art, events, up, past
+    S.page("", "ガクチカのための学生団体の探し方", f"""
+<section class="hero"><div><p class="en">FOR STUDENTS</p><h1>ガクチカに自信がない。<br>そこから始める、<br>学生団体選び。</h1>
+<p>学生団体に入るか、ほかの手段を選ぶか。自分に合う進め方と、入る前に確かめることがわかります。</p>
+<p><a class="btn" href="shindan/">5問で、合う手段を知る {icon('arrow-right')}</a></p></div>
+<div class="start"><h2>今の状況から選ぶ</h2>
+<a href="hikaku/"><span class="icon-tile">{icon('scale')}</span><span><strong>何から始めるか迷っている</strong><small>学生団体、長期インターン、サークルなど6つを比べる</small></span></a>
+<a href="orgs/"><span class="icon-tile">{icon('search')}</span><span><strong>学生団体を探している</strong><small>積みたい経験を決めて、探す場所を知る</small></span></a>
+<a href="erabikata/"><span class="icon-tile">{icon('shield-check')}</span><span><strong>気になる団体はあるが、不安</strong><small>見学で聞くことと、注意したい勧誘を確かめる</small></span></a></div></section>
+<section class="fact"><p class="big">49.4<small>%</small></p><div><p class="en">DATA</p><h2>自信がない人は、約半数います</h2>
+<p>2028年卒の学生への調査では、自分のガクチカに「自信がない」が49.4%、「わからない」が37.5%でした。理由の上位は、経験が少ないと感じることと、どんな経験が評価されるかわからないことです。</p>
+<p class="note">{ext(SURVEY, '株式会社学情 2028年卒学生調査')}。2025年11月から12月、回答160件。就職サイトに来た学生が対象です。</p></div></section>
+<p class="en">FIND</p><h2>積みたい経験から、団体を選ぶ</h2><p class="lead">団体の名前より先に、入ってから何をするかで選びます。</p>{exp_grid('')}
+<p class="en">YOUR STORY</p><h2>面接で話せる経験には、4つの要素がある</h2>
+<ol class="four"><li><strong>課題</strong>何がうまくいっていなかったか</li><li><strong>打ち手</strong>自分で考えて、何をしたか</li><li><strong>数字</strong>前と後で、どう変わったか</li><li><strong>学び</strong>次にどう生かすか</li></ol>
+<p>役職の名前より、この4つを自分の言葉で話せるかが大事です。団体を選ぶ時も、4つがそろう役割を任されるかを確かめてください。<a href="gakuchika/">活動をガクチカにする方法を見る</a></p>
+{team_box('', 'top')}""", "ガクチカのために学生団体を探す大学生へ。積みたい経験からの選び方、長期インターンやサークルとの比較、5問の診断、見学で聞くことをまとめました。")
 
+    # ---- 診断
+    qhtml = "".join(f'<fieldset><legend><span>{i}</span>{q}</legend>' + "".join(
+        f'<label><input type="radio" name="q{i}" value="{v}"><span>{t}</span></label>' for t, v in ops) + "</fieldset>"
+        for i, (q, ops) in enumerate(QUIZ, 1))
+    ways = json.dumps({k: {"name": v[0], "fit": v[2], "get": v[3], "hard": v[4], "href": v[7], "label": v[8]} for k, v in WAYS.items()}, ensure_ascii=False)
+    S.page("shindan/", "合う手段がわかる5問の診断", f"""<h1>5問で、合う手段を知る</h1>
+<p class="lead">学生団体が合うとは限りません。時間、収入、惹かれることから、合いそうな手段を2つ出します。答えはこの画面の中で計算し、送信も保存もしません。</p>
+<form id="quiz" class="quiz">{qhtml}<p id="err" role="alert"></p><p><button class="btn" type="submit">結果を見る</button></p></form>
+<section id="res" class="hidden" aria-live="polite" tabindex="-1"></section>
+<template id="late"><div class="panel"><h3>まず、今ある経験を言葉にする</h3><p>選考が近い時期は、新しく始めるより、今ある経験を4つの要素で書き出すほうが間に合います。</p><p><a class="btn" href="../gakuchika/">書き出し方を見る</a></p><p class="note">後輩の就活を支える側に回りたい方には、{ext(MENTOR_URL, '就活メンターの募集（運営会社）')}があります。</p></div></template>
+<script type="application/json" id="ways">{ways}</script>
+<noscript><p>診断にはJavaScriptが必要です。<a href="../hikaku/">手段の比較</a>から選べます。</p></noscript>
+<p class="note">結果は、編集部が決めた点数のつけ方による目安です。</p>""",
+           "学年、時間、収入、惹かれることの5問で、学生団体、長期インターン、サークルなどから合う手段を2つ出します。", [("shindan/", "診断")])
 
-FILTER_JS = """<script>
-(function(){
-  var grid=document.getElementById('org-grid'); if(!grid) return;
-  var cards=[].slice.call(grid.children), cat='', uni='';
-  var count=document.getElementById('count');
-  function apply(){
-    var n=0;
-    cards.forEach(function(c){
-      var ok=(!cat||c.dataset.cat===cat)&&(!uni||(' '+c.dataset.univ+' ').indexOf(' '+uni+' ')>-1);
-      c.classList.toggle('hidden',!ok); if(ok) n++;
-    });
-    document.querySelectorAll('#filters a[data-cat]').forEach(function(a){a.classList.toggle('on',a.dataset.cat===cat&&!uni);});
-    document.querySelectorAll('#filters a[data-univ]').forEach(function(a){a.classList.toggle('on',a.dataset.univ===uni);});
-    count.textContent=n+'団体を表示しています';
-  }
-  document.querySelectorAll('#filters a').forEach(function(a){
-    a.addEventListener('click',function(ev){
-      ev.preventDefault();
-      if(a.dataset.univ!==undefined){uni=a.dataset.univ;cat='';} else {cat=a.dataset.cat;uni='';}
-      apply();
-    });
-  });
-  apply();
-})();
-</script>"""
+    # ---- 比較
+    rows = "".join(f'<tr><th scope="row">{icon(v[1])}{v[0]}</th>' + "".join(f'<td data-l="{h}"><span>{x}</span></td>' for h, x in zip(WAY_HEADS, v[2:7])) + "</tr>" for v in WAYS.values())
+    S.page("hikaku/", "学生団体と長期インターン、サークルの比較", f"""<h1>ガクチカのための6つの手段を比べる</h1>
+<p class="lead">どれが上ということはありません。使える時間と、話せるようになりたいことから選びます。</p>
+<div class="tbl wide"><table><thead><tr><th>手段</th><th>向いている人</th><th>得られるもの</th><th>先に知っておくこと</th><th>時間</th><th>お金</th></tr></thead><tbody>{rows}</tbody></table></div>
+<p class="note">一般的な傾向を編集部がまとめたものです。団体や募集ごとに違うため、参加の前に直接確かめてください。</p>
+<h2>迷ったら、こう考える</h2>{checks(['収入を減らせないなら、アルバイトでの工夫か、給与の出る長期インターンから考えます。', '人と一緒に続けたいなら、学生団体を見学します。任される役割を先に聞いてください。', '自分で決めて動きたいなら、立ち上げに関われる場所を選びます。できて間もない団体も候補です。'])}
+<p><a class="btn" href="../shindan/">5問の診断で絞る {icon('arrow-right')}</a><a class="btn sub" href="../orgs/">団体の探し方を見る</a></p>
+{team_box('../', 'hikaku')}""", "学生団体、長期インターン、サークル、アルバイト、ビジネスコンテスト、自分で立ち上げる。6つの手段を、向いている人と時間、お金で比べます。", [("hikaku/", "手段を比べる")])
 
+    # ---- 団体を探す
+    us = {}
+    for o in orgs:
+        for u in univs(o):
+            us[u] = us.get(u, 0) + 1
+    opts = "".join(f'<option value="{UNIVERSITY_SLUGS.get(u, OTHER_UNIV[1])}">{e(u)}（{c}）</option>'
+                   for u, c in sorted(us.items(), key=lambda x: (x[0] == OTHER_UNIV[0], -x[1], x[0])))
+    chips = '<button type="button" data-k="" class="on" aria-pressed="true">すべて</button>' + "".join(
+        f'<button type="button" data-k="{k}" aria-pressed="false">{icon(v[1])}{v[0]}</button>' for k, v in EXPERIENCES.items())
+    listing = f"""<h2>掲載の了承をいただいた団体</h2><p class="lead">取材した{n}団体です。経験の分類は、記事に書かれた活動をもとに編集部がつけました。今、人を受け入れているかは、各団体に確かめてください。</p>
+<div class="filters" id="fl"><p>どんな経験を積みたいですか</p><div class="chips">{chips}</div><label>大学 <select id="uni"><option value="">すべての大学</option>{opts}</select></label><p id="count" class="note" aria-live="polite"></p></div>
+<div class="grid" id="grid">{"".join(card(o, '../') for o in orgs)}</div>
+<p id="zero" class="panel hidden">条件に合う団体は、まだありません。大学の指定を外すか、<a href="../team/">自分の大学で立ち上げる方法</a>も見てみてください。</p>""" if orgs else ""
+    places = [("大学の公認団体の一覧", "大学が把握している団体で、安心して調べられる", "活動の中身や、今の雰囲気までは分かりにくい", "大学の学生支援の窓口か、公式サイト"),
+              ("団体の募集をまとめたサイト", "他大学も入れる団体を、地域や分野で探せる", "更新が止まっている団体もあるので、最新の活動日を見る", "検索で「学生団体 募集」と地域名を入れる"),
+              ("InstagramやX", "活動の様子や人の雰囲気が分かる", "うまくいっている場面が中心になる。見学で実際を確かめる", "「大学名 学生団体」や活動の分野で検索する"),
+              ("先輩や授業の知り合い", "入ってからの実際を聞ける", "知り合いの範囲に限られる", "「途中から入った人はいますか」と聞いてみる")]
+    S.page("orgs/", "学生団体の探し方", f"""<h1>学生団体の探し方</h1>
+<p class="lead">先に積みたい経験を決めてから探すと、たくさんの団体の中で迷いにくくなります。</p>
+<h2 id="keiken">積みたい経験を1つ決める</h2><div class="tbl wide"><table><thead><tr><th>積める経験</th><th>中身</th><th>多い団体</th><th>見学で聞くこと</th></tr></thead><tbody>{"".join(f'<tr><th scope="row">{icon(v[1])}{v[0]}</th><td data-l="中身"><span>{v[2]}</span></td><td data-l="多い団体"><span>{TYPICAL[k]}</span></td><td data-l="見学で聞くこと"><span>「{v[3]}」</span></td></tr>' for k, v in EXPERIENCES.items())}</tbody></table></div>
+<h2>探す場所を使い分ける</h2><div class="tbl wide"><table><thead><tr><th>探す場所</th><th>よいところ</th><th>気をつけること</th><th>使い方</th></tr></thead><tbody>{"".join(f'<tr><th scope="row">{p[0]}</th><td data-l="よいところ"><span>{p[1]}</span></td><td data-l="気をつけること"><span>{p[2]}</span></td><td data-l="使い方"><span>{p[3]}</span></td></tr>' for p in places)}</tbody></table></div>
+<h2>2つか3つに絞って、話を聞く</h2><p>気になる団体が見つかったら、2つか3つに絞って見学に行きます。比べることで、自分に合う場所が分かりやすくなります。</p><p><a class="btn" href="../erabikata/">見学で聞く10のことを見る {icon('arrow-right')}</a></p>
+{listing}<p class="note">学生団体の方へ。このサイトへの掲載は、団体の了承をいただいてから行います。<a href="../keisai/">掲載について</a></p>
+{team_box('../', 'orgs', '自分の大学に、合う団体がなかったら')}""",
+           "学生団体の探し方。積みたい経験を決め、大学の一覧、募集サイト、SNS、先輩を使い分けて、2つか3つに絞って見学する手順をまとめました。", [("orgs/", "団体の探し方")])
+    S.page("keisai/", "学生団体の掲載について", f"""<h1>学生団体の掲載について</h1>
+<p class="lead">このサイトでは、団体の了承をいただいてから紹介ページを載せます。了承のない団体は載せません。</p>
+<h2>載せるもの、載せないもの</h2><div class="two"><div><h3>載せるもの</h3>{checks(['団体名と大学名', '活動の紹介文', '団体のよさ', '積める経験の分類（編集部がつけます）', '取材記事へのリンク'])}</div>
+<div><h3>載せないもの</h3><ul class="plain"><li>団体や活動の写真</li><li>メンバーの氏名と連絡先</li></ul></div></div>
+<p><a class="btn sub" href="mihon/">ページの見本を見る {icon('arrow-right')}</a></p>
+<h2>掲載までの流れ</h2><ol class="flow"><li><strong>ご連絡</strong>掲載したい旨をお知らせください</li><li><strong>確認</strong>紹介文の案をお送りします</li><li><strong>修正</strong>直したいところを反映します</li><li><strong>掲載</strong>了承をいただいてから載せます</li></ol>
+<h2>掲載したあと</h2><p>内容の修正や取り下げは、ご連絡をもとに対応します。</p>
+<h2>連絡先</h2><p>掲載のご希望、修正、取り下げは、ツナカレ公式Instagram（@{INSTAGRAM_ID}）のDMで受け付けています。団体名と、ご希望の内容をお送りください。</p><p>{ext(INSTAGRAM_URL, 'InstagramのDMで連絡する', 'btn')}</p>
+<p class="note">Instagramを使っていない方は、{ext(CONTACT_URL, 'お問い合わせフォーム')}でも受け付けています。</p>
+<p class="note">このサイトは{COMPANY}が運営し、自社の学生チームの募集も案内しています。</p>""",
+           "学生団体の掲載は、団体の了承をいただいてから行います。載せる内容、掲載までの流れ、修正と取り下げについて説明します。", [("keisai/", "掲載について")])
+    for k, v in EXPERIENCES.items():
+        if not by[k]:
+            continue
+        S.page(f"orgs/keiken/{k}/", f"「{v[0]}」経験が積める学生団体", f"""<h1>「{v[0]}」経験が積める学生団体</h1>
+<p class="lead">{v[2]}ができる{len(by[k])}団体です。</p><div class="panel ask"><h2>{icon('message-circle')} 見学で聞いてみる</h2><p>「{v[3]}」</p></div>
+<div class="grid">{"".join(card(o, '../../../') for o in by[k])}</div><p><a href="../../">ほかの経験から探す</a></p>{team_box('../../../', 'keiken')}""",
+               f"{v[2]}ができる学生団体{len(by[k])}団体を、取材記事をもとに紹介します。", [("orgs/", "団体の探し方"), (f"orgs/keiken/{k}/", v[0])])
+    for o in orgs:
+        near = sorted((x for x in orgs if x is not o),
+                      key=lambda x: -len(set(x["exp"]) & set(o["exp"])) - bool(set(x["universities"]) & set(o["universities"])))[:3]
+        org_page(S, o, f"orgs/{o['slug']}/", "../../", near)
+    org_page(S, SAMPLE, "keisai/mihon/", "../../", [], "sample")
 
-def write_extras(out, today):
-    out = Path(out)
-    shutil.copy(STATIC / "style.css", out / "style.css")
-    urls = "".join(f"<url><loc>{SITE_BASE}{p}</loc><lastmod>{today.isoformat()}</lastmod></url>" for p in _sitemap)
-    (out / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>'
-        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls + "</urlset>", encoding="utf-8")
-    (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE_BASE}sitemap.xml\n", encoding="utf-8")
+    # ---- 選び方
+    warn = ["他大学の学生や社会人が、責任者になっている", "興味のあることを聞き出してから、それに合わせて誘ってくる", "活動の中心が、カフェやシェアハウスなど大学の外にある",
+            "最初に聞いた話と、実際の活動が違う", "団体の成り立ちがはっきりせず、名前がよく変わる"]
+    S.page("erabikata/", "学生団体の選び方と、怪しい勧誘の見分け方", f"""<h1>入ってから後悔しない、学生団体の選び方</h1>
+<p class="lead">見学は、入るかを決める場所ではなく、確かめる場所です。話を聞いたうえで、断っても問題ありません。</p>
+<h2>見学で聞く10のこと</h2><ol class="q10">{"".join(f"<li><strong>{q}</strong><span>{w}</span></li>" for q, w in QUESTIONS)}</ol>
+<h2>注意したい勧誘の特徴</h2><p>サークルや勉強会の形をとり、本当の目的を隠して誘う団体があります。大阪大学は、次のような特徴に注意を呼びかけています。</p>{checks(warn, 'triangle-alert')}
+<p class="note">{ext(OSAKA, '大阪大学の注意喚起（2016年、英語ページ）')}をもとに要約しました。当てはまると必ず危険というわけではありません。迷ったら、その場で決めずに大学の学生相談の窓口へ相談してください。</p>
+<h2>運営会社の募集も、同じ目で見てください</h2><p>ツナカレ学生チームは会社が運営しています。上の「社会人が責任者」に当てはまるので、先にお伝えします。</p>
+<dl class="own-dl"><dt>運営</dt><dd>{COMPANY}</dd><dt>すること</dt><dd>企業で働く人と学生がごはんを食べながら話す会の企画と開催、企業への営業、学生の集客</dd><dt>始め方</dt><dd>応募、オンラインで30分の説明、2週間のお試し、本メンバーの順</dd><dt>説明で確かめること</dt><dd>報酬、食事代や交通費の扱い、やめる時の手続き</dd></dl>
+<p><a class="btn" href="../team/">学生チームの中身を見る {icon('arrow-right')}</a></p>""",
+           "学生団体の見学で聞く10の質問と、大学が注意を呼びかける勧誘の特徴。時間、お金、任される役割の確かめ方をまとめました。", [("erabikata/", "選び方")], bar="erabikata_bar")
+
+    # ---- ガクチカにする
+    S.page("gakuchika/", "活動をガクチカにする方法", f"""<h1>活動を、ガクチカにする</h1><p class="lead">終わってから思い出すより、続けている間に少しずつ残すほうが楽です。学生団体でも、アルバイトでも、残し方は同じです。</p>
+<h2>4つの要素で残す</h2><div class="tbl"><table><thead><tr><th>要素</th><th>書くこと</th><th>イベント集客の例</th></tr></thead><tbody>
+<tr><th scope="row">課題</th><td>何がうまくいっていなかったか。なぜそう分かったか</td><td>前回の参加者は20人。案内を見ていない人が多かった</td></tr>
+<tr><th scope="row">打ち手</th><td>自分で考えて、何を変えたか</td><td>授業ごとに声をかける人を決め、案内を1枚にまとめた</td></tr>
+<tr><th scope="row">数字</th><td>前と後で、どう変わったか</td><td>参加者が20人から45人になった</td></tr>
+<tr><th scope="row">学び</th><td>次にどう生かすか。指摘されて直したこと</td><td>人に頼む時は、目的から伝えるようになった</td></tr></tbody></table></div>
+<p class="note">例は、書き方を示すために作ったものです。</p>
+<h2>週に3分の記録</h2><p>週の終わりに、この5行を埋めてください。面接の前に読み返すと、話す材料を選びやすくなります。</p>
+<div class="memo"><pre id="memo">今週やったこと：
+困ったこと、うまくいかなかったこと：
+自分で考えて変えたこと：
+数字（人数、回数、時間など）：
+人に言われて気づいたこと：</pre><button class="btn sub" type="button" id="copy">コピーする</button><span id="copied" class="note" aria-live="polite"></span></div>
+<h2>書き方をもっと知る</h2><ul class="plain"><li>{ext(ART + 'gakuseidantai-gakuchika-reibun', '学生団体のガクチカの例文')}</li><li>{ext(ART + 'gakuseidantai-shukatsu-hyoka', '学生団体は就活でどう見られるか')}</li><li>{ext(ART + 'circle-gakuseidantai-chigai', 'サークルと学生団体の違い')}</li></ul>
+{team_box('../', 'gakuchika', '4つの要素を、自分で作りにいく')}""",
+           "学生団体やアルバイトの活動をガクチカにする方法。課題、打ち手、数字、学びの4つの要素と、週に3分の記録のひな型を紹介します。", [("gakuchika/", "ガクチカにする")])
+
+    # ---- 学生チーム
+    S.page("team/", "ツナカレ学生チーム 立ち上げメンバー", f"""<section class="team-hero"><p class="own">運営会社の募集 / 大学1・2年生</p><h1>できあがった団体に入るか。<br>自分の大学で、1人目になるか。</h1>
+<p class="lead">ツナカレ学生チームは、企業で働く人と学生が同じ卓でごはんを食べながら話す「ツナカレご飯」を、自分の大学で企画して開くチームです。</p><p>{team_link('team_top', '募集の詳細と応募')}</p></section>
+<h2>足りないのは、情報ではなく話す時間</h2><p>企業の情報は、検索すればいくらでも出てきます。それでも進路に迷うのは、人と向き合って話す時間が足りないからだと、私たちは考えています。説明会の資料には載らない話が、ごはんの席では出てきます。その席を用意できるのは、同じキャンパスにいるあなたです。</p>
+<h2>4つの要素が、そのまま活動になる</h2><div class="tbl"><table><thead><tr><th>要素</th><th>学生チームでの活動</th></tr></thead><tbody>
+<tr><th scope="row">課題</th><td>自分の大学に、企業で働く人と気軽に話せる場がない</td></tr><tr><th scope="row">打ち手</th><td>会を企画し、来てほしい企業に自分で提案し、学生を集める</td></tr>
+<tr><th scope="row">数字</th><td>何社に提案し、何回開き、何人が来たか</td></tr><tr><th scope="row">学び</th><td>社会人から受けた指摘と、次の回で直したこと</td></tr></tbody></table></div>
+<h2>ほかの手段と比べて</h2><div class="two"><div><h3>学生チームのほうが合う人</h3>{checks(['決まった役割より、自分で決めて動きたい', '社会人に提案する経験を、早いうちにしたい', '決まった活動時間がない形で、授業やサークルと両立したい'])}</div>
+<div><h3>ほかの手段のほうが合う人</h3><ul class="plain"><li>決まった給与が必要な人には、長期インターンやアルバイト</li><li>先輩や仲間が大勢いる場所がよい人には、すでにある<a href="../orgs/">学生団体</a></li><li>実績のある組織で役割を学びたい人にも、すでにある学生団体</li></ul></div></div>
+<h2>先にお伝えすること</h2><ul class="plain"><li>これから大学ごとに立ち上げる段階です。実績はメンバーと一緒につくります。</li><li>{COMPANY}が運営しています。</li><li>報酬は個別にご相談します。食事代や交通費の扱いも、説明の時に確かめてください。</li><li>決まった活動時間はありませんが、週に1回、30分のオンライン定例があります。</li></ul>
+<h2>参加までの流れ</h2><ol class="flow"><li><strong>応募</strong>フォームに答える</li><li><strong>説明</strong>オンラインで30分。話を聞いてから決められる</li><li><strong>お試し</strong>2週間やってみる</li><li><strong>本メンバー</strong>自分の大学で動き始める</li></ol>
+<p>{team_link('team_bottom', '募集の詳細と応募')}</p><p class="note">大学3・4年生の方は、{ext(MENTOR_URL, '就活メンターの募集（運営会社）')}をご覧ください。</p>""",
+           "自分の大学で、企業で働く人と学生がごはんを食べながら話す会を企画して開くチームです。大学1・2年生の立ち上げメンバーの募集を紹介します。", [("team/", "学生チーム")])
+    return S, n
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--events", default=str(DATA / "events.json"))
-    ap.add_argument("--out", default=str(SITE))
-    ap.add_argument("--today", default="")
-    ns = ap.parse_args()
-    today = date.fromisoformat(ns.today) if ns.today else today_jst()
-    out = Path(ns.out)
+    ap.add_argument("--out", default=str(ROOT / "site"))
+    out = Path(ap.parse_args().out)
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    _sitemap.clear()
-    warns = []
-
-    def warn(m):
-        warns.append(m)
-        print("[info]", m)
-    orgs, art, events, up, past = build(out, ns.events, today, warn)
-    write_extras(out, today)
-    print(f"OK: {len(_sitemap)} pages / 団体{len(orgs)} / イベント 予定{len(up)} 過去{len(past)} -> {out}")
+    S, n = build(out)
+    for f in ("style.css", "app.js"):
+        shutil.copy(STATIC / f, out / f)
+    urls = "".join(f"<url><loc>{SITE_BASE}{p}</loc><lastmod>{date.today()}</lastmod></url>" for p in S.paths if p != "keisai/mihon/")
+    (out / "sitemap.xml").write_text(f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>', encoding="utf-8")
+    (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE_BASE}sitemap.xml\n", encoding="utf-8")
+    print(f"OK: {len(S.paths)} pages / {n} orgs")
 
 
 if __name__ == "__main__":

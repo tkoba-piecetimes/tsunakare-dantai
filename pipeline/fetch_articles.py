@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""自社メディアの取材記事(university-students)を WordPress REST から取得し data/articles.json を更新する。
+"""自社メディアの取材記事(university-students)を WordPress REST から取得し private/articles.json を更新する。
 失敗したら既存データを維持する。写真は取得しない。
 本文は氏名を含むため data/ には入れず、照合用に private/(git対象外)へ置く。"""
 import html as htmlmod
@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "data" / "articles.json"
+OUT = ROOT / "private" / "articles.json"
 TEXT = ROOT / "private" / "article_text.json"
 API = "https://media.tunakare.jp/wp-json/wp/v2/"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"

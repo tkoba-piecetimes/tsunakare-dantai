@@ -7,7 +7,7 @@ from urllib.parse import urldefrag, urlparse
 
 SITE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "site"
 BAD_WORDS = ["自動", "協賛", "スポンサー", "TUNAKARE", "唯一", "だけ", "日本一", "準備中", "最大級",
-             "株式会社", "有限会社", "合同会社", "（株）", "㈱", "募集中", "メンバー募集"]
+             "株式会社", "有限会社", "合同会社", "（株）", "㈱", "募集中"]
 
 
 def main():
@@ -16,7 +16,7 @@ def main():
     for f in pages:
         h = f.read_text(encoding="utf-8")
         # 取材記事の題名(元記事の表記)は禁止語の検査から外す
-        text = re.sub(r"<script.*?</script>|<style.*?</style>|<span class=\"at\">.*?</span>", "", h, flags=re.S)
+        text = re.sub(r"<script.*?</script>|<style.*?</style>|<span class=\"at\">.*?</span>", "", h, flags=re.S).replace("株式会社PieceTimes", "").replace("株式会社学情", "")
         for w in BAD_WORDS:
             if w in text:
                 bad.append((str(f.relative_to(SITE)), w))

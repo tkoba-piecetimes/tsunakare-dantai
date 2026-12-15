@@ -40,7 +40,7 @@ def names_in(text):
 
 
 def main():
-    orgs = json.loads((ROOT / "data" / "orgs.json").read_text(encoding="utf-8"))
+    orgs = json.loads((ROOT / "private" / "orgs_all.json").read_text(encoding="utf-8"))
     tf, bf = ROOT / "private" / "article_text.json", ROOT / "private" / "orgs_basis.json"
     if not tf.exists():
         print("[error] private/article_text.json がありません。先に fetch_articles.py を実行してください", file=sys.stderr)

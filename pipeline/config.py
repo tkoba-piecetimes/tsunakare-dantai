@@ -5,31 +5,15 @@ SITE_BASE = "https://dantai.tunakare.jp/"      # 仮のURL(未取得・未設定
 SITE_NAME = "ツナカレ 学生団体"                  # 仮のサイト名
 GA_MEASUREMENT_ID = ""                          # 空ならGA4タグを出さない
 
+# 問い合わせの窓口。DMが届くと社内に通知される公式アカウント
+INSTAGRAM_ID = "tunakare_official"
+INSTAGRAM_URL = f"https://www.instagram.com/{INSTAGRAM_ID}/"
+# Instagram を使っていない人向けのフォーム
 CONTACT_URL = "https://media.tunakare.jp/contact/student/"
-SHUKATSU_URL = ("https://shukatsu.tunakare.jp/register?utm_source=dantai"
-                "&utm_medium=cta&utm_campaign=shukatsu_band")
-SHUKATSU_EVENT = "cv_shukatsu_click"
-
-# 分野(表示順)。slug はURL用。
-CATEGORIES = [
-    ("学園祭・イベント", "festival", "学園祭や音楽祭、交流イベントをつくる団体"),
-    ("国際・教育支援", "global-education", "海外の教育支援や国際交流に取り組む団体"),
-    ("ビジネス・起業", "business", "事業やコンテストの運営、お店づくりに挑む団体"),
-    ("メディア・制作", "media", "映像、誌面、特撮などをつくる団体"),
-    ("音楽・舞台・ダンス", "performing", "演奏、演劇、ダンス、よさこいで舞台に立つ団体"),
-    ("応援・チア", "cheer", "応援団やチアで仲間を支える団体"),
-    ("旅・交流", "travel", "旅や居場所を通じて人がつながる団体"),
-    ("ゼミ・研究", "seminar", "ゼミや研究の成果を形にする団体"),
-    ("スポーツ", "sports", "競技に打ち込む部・サークル"),
-    ("体育会本部", "taiikukai", "体育会全体をまとめ、各部を支える組織"),
-]
-
-# 分野のアイコン(Lucide。icons.py に無いものは追加する)
-CATEGORY_ICONS = {
-    "festival": "party-popper", "global-education": "globe", "business": "briefcase",
-    "media": "clapperboard", "performing": "music", "cheer": "megaphone", "travel": "compass",
-    "seminar": "book-open", "sports": "trophy", "taiikukai": "users",
-}
+COMPANY = "株式会社PieceTimes"
+# 応募の受け口(既存の募集ページ)
+TEAM_URL = "https://piecetimes.jp/recruit/student-team/"
+MENTOR_URL = "https://piecetimes.jp/recruit/shukatsu-mentor/"
 
 # 大学のURL用slug(新しい大学が増えたら1行足す。無い場合は連番になる)
 UNIVERSITY_SLUGS = {
