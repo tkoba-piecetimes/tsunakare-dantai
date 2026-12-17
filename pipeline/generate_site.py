@@ -10,7 +10,7 @@ from datetime import date
 from html import escape as e
 from pathlib import Path
 
-from config import (COMPANY, CONTACT_URL, GA_MEASUREMENT_ID, INSTAGRAM_ID, INSTAGRAM_URL, MENTOR_URL, OTHER_UNIV, SHUKATSU_BANNER_ALT, SHUKATSU_BANNER_URL, SITE_BASE, SITE_NAME, TEAM_URL,
+from config import (COMPANY, CONTACT_URL, GA_MEASUREMENT_ID, INSTAGRAM_ID, INSTAGRAM_URL, MENTOR_URL, OTHER_UNIV, SHUKATSU_BANNER_ALT, SHUKATSU_BANNER_POSITION, SHUKATSU_BANNER_URL, SITE_BASE, SITE_NAME, TEAM_URL,
                     UNIVERSITY_SLUGS)
 from experiences import EXPERIENCES, TYPICAL
 from icons import icon
@@ -105,10 +105,10 @@ BANNER_PATHS = ("", "shindan/", "hikaku/", "orgs/", "erabikata/", "gakuchika/")
 
 
 def shukatsu_banner(rel):
-    img = rel + "shukatsu-banner"
-    return ('<aside class="shukatsu-banner" data-cta="cv_shukatsu_click" data-position="shukatsu_banner" aria-label="PR 就活相談のご案内">'
+    img = rel + "shukatsu-banner-dantai"
+    return (f'<aside class="shukatsu-banner" data-cta="cv_shukatsu_click" data-position="{SHUKATSU_BANNER_POSITION}" aria-label="PR 就活相談のご案内">'
             f'<a href="{e(SHUKATSU_BANNER_URL)}" rel="noopener sponsored" '
-            "onclick=\"window.gtag&&gtag('event','cv_shukatsu_click',{position:'shukatsu_banner'})\">"
+            f"onclick=\"window.gtag&&gtag('event','cv_shukatsu_click',{{position:'{SHUKATSU_BANNER_POSITION}'}})\">"
             f'<picture><source media="(max-width: 600px)" srcset="{img}-sp.webp" width="1080" height="720">'
             f'<img src="{img}-pc.webp" width="1440" height="360" alt="{e(SHUKATSU_BANNER_ALT)}" loading="lazy" decoding="async">'
             '</picture></a></aside>')
@@ -382,7 +382,7 @@ def main():
         shutil.rmtree(out)
     out.mkdir(parents=True)
     S, n = build(out)
-    for f in ("style.css", "app.js", "shukatsu-banner-pc.webp", "shukatsu-banner-sp.webp"):
+    for f in ("style.css", "app.js", "shukatsu-banner-dantai-pc.webp", "shukatsu-banner-dantai-sp.webp"):
         shutil.copy(STATIC / f, out / f)
     urls = "".join(f"<url><loc>{SITE_BASE}{p}</loc><lastmod>{date.today()}</lastmod></url>" for p in S.paths if p != "keisai/mihon/")
     (out / "sitemap.xml").write_text(f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>', encoding="utf-8")
