@@ -10,7 +10,7 @@ from datetime import date
 from html import escape as e
 from pathlib import Path
 
-from config import (COMPANY, CONTACT_URL, GA_MEASUREMENT_ID, INSTAGRAM_ID, INSTAGRAM_URL, MENTOR_URL, OTHER_UNIV, SITE_BASE, SITE_NAME, TEAM_URL,
+from config import (COMPANY, CONTACT_URL, GA_MEASUREMENT_ID, INSTAGRAM_ID, INSTAGRAM_URL, MENTOR_URL, OTHER_UNIV, SHUKATSU_BANNER_ALT, SHUKATSU_BANNER_URL, SITE_BASE, SITE_NAME, TEAM_URL,
                     UNIVERSITY_SLUGS)
 from experiences import EXPERIENCES, TYPICAL
 from icons import icon
@@ -100,6 +100,20 @@ def checks(items, ic="check"):
     return '<ul class="checks">' + "".join(f"<li>{icon(ic)}<span>{t}</span></li>" for t in items) + "</ul>"
 
 
+# 就活相談バナーを置くページ(team/ と keisai/ 以下は置かない。ここに無いページにも置かない)
+BANNER_PATHS = ("", "shindan/", "hikaku/", "orgs/", "erabikata/", "gakuchika/")
+
+
+def shukatsu_banner(rel):
+    img = rel + "shukatsu-banner"
+    return ('<aside class="shukatsu-banner" data-cta="cv_shukatsu_click" data-position="shukatsu_banner" aria-label="PR 就活相談のご案内">'
+            f'<a href="{e(SHUKATSU_BANNER_URL)}" rel="noopener sponsored" '
+            "onclick=\"window.gtag&&gtag('event','cv_shukatsu_click',{position:'shukatsu_banner'})\">"
+            f'<picture><source media="(max-width: 600px)" srcset="{img}-sp.webp" width="1080" height="720">'
+            f'<img src="{img}-pc.webp" width="1440" height="360" alt="{e(SHUKATSU_BANNER_ALT)}" loading="lazy" decoding="async">'
+            '</picture></a></aside>')
+
+
 class Site:
     def __init__(self, out):
         self.out, self.paths = Path(out), []
@@ -120,6 +134,7 @@ class Site:
                   + "".join(f' <span>/</span> <a href="{rel}{h}">{e(t)}</a>' for h, t in crumbs) + "</nav>")
         if path:
             body = f'<p class="en">{next(v for k, v in EN.items() if path.startswith(k))}</p>' + body
+        banner = shukatsu_banner(rel) if path in BANNER_PATHS or path.startswith("orgs/") else ""
         sticky = f'<div class="sticky"><p>大学1・2年生へ。運営会社の募集</p>{team_link(bar, "学生チームを見る")}</div>' if bar else ""
         html = f"""<!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -129,7 +144,7 @@ class Site:
 <link rel="canonical" href="{url}">{head}{ga}{FONTS}<link rel="stylesheet" href="{rel}style.css"></head>
 <body{' class="has-sticky"' if bar else ''}>
 <header class="site-header"><div class="header-inner"><a class="brand" href="{rel or './'}">{SITE_NAME}</a><nav class="global-nav" aria-label="メニュー">{nav}</nav></div></header>
-<main>{cr}{body}</main>{sticky}
+<main>{cr}{body}{banner}</main>{sticky}
 <footer class="site-footer"><div class="footer-inner"><p class="footer-brand">{SITE_NAME}</p><nav class="footer-nav" aria-label="下部メニュー">{nav}</nav>
 <p>このサイトは{COMPANY}が運営しています。学生団体は、了承をいただいてから掲載します。学生チームと就活メンターは、運営会社の募集です。</p>
 <p><a href="{rel}keisai/">学生団体の掲載について</a></p><p>お問い合わせ {ext(INSTAGRAM_URL, "Instagram @" + INSTAGRAM_ID)}</p></div></footer>
@@ -363,7 +378,7 @@ def main():
         shutil.rmtree(out)
     out.mkdir(parents=True)
     S, n = build(out)
-    for f in ("style.css", "app.js"):
+    for f in ("style.css", "app.js", "shukatsu-banner-pc.webp", "shukatsu-banner-sp.webp"):
         shutil.copy(STATIC / f, out / f)
     urls = "".join(f"<url><loc>{SITE_BASE}{p}</loc><lastmod>{date.today()}</lastmod></url>" for p in S.paths if p != "keisai/mihon/")
     (out / "sitemap.xml").write_text(f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>', encoding="utf-8")

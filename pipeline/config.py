@@ -40,3 +40,8 @@ UNIVERSITY_SLUGS = {
     "高知工科大学": "kochi-tech-u", "龍谷大学": "ryukoku-u",
 }
 OTHER_UNIV = ("インカレ・大学名の記載なし", "other")
+
+# 就活相談バナー(画像)。team/ と keisai/ 以外の本文の終わりに置く
+SHUKATSU_BANNER_URL = ("https://shukatsu.tunakare.jp/register?utm_source=dantai"
+                       "&utm_medium=banner&utm_campaign=shukatsu_banner")
+SHUKATSU_BANNER_ALT = "PR ツナカレ就活　体育会・部活・学生団体の学生へ　部活も、就活も、あきらめない。45分・オンライン・日時を選んで予約　無料で就活相談する"
