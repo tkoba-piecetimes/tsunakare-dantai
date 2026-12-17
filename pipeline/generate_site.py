@@ -135,6 +135,10 @@ class Site:
         if path:
             body = f'<p class="en">{next(v for k, v in EN.items() if path.startswith(k))}</p>' + body
         banner = shukatsu_banner(rel) if path in BANNER_PATHS or path.startswith("orgs/") else ""
+        if banner:
+            # 本文 → バナー → 学生チームの帯(team-box) → フッター。帯は下の余白が負で、後ろに置くと重なる
+            i = body.rfind('<section class="team-box"')
+            body, banner = (body[:i] + banner + body[i:], "") if i >= 0 else (body, banner)
         sticky = f'<div class="sticky"><p>大学1・2年生へ。運営会社の募集</p>{team_link(bar, "学生チームを見る")}</div>' if bar else ""
         html = f"""<!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
